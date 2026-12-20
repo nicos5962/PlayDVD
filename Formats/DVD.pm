@@ -27,7 +27,8 @@ sub getTag {
 
     $class->_doArtworkMapping($tags, $dirname);                     #Search for artwork
     $class->_doDiscNumMapping($tags, $dirname, $basename);          #Search for disc number
-    $class->_doAlbumArtistMapping($tags, $dirname, $basename);  #Search for album, artist
+    $class->_doAlbumArtistMapping($tags, $dirname, $basename);  #Search for album, artist (folder name, default)
+    $class->_doNfoMapping($tags, $dirname, $basename);          #NFO tags, take priority over folder name
 
     $tags->{FILENAME}   = $file;
     $tags->{URI}        = Plugins::PlayDVD::Utils::Misc::fileURLFromPath($tags->{FILENAME});
@@ -110,7 +111,7 @@ sub _doDiscNumMapping {
 
     for my $name ($basename, $dirname) {
          next unless defined $name;
-         if ($name =~ m{\b(?:dvd|disc|disk|cd)[\s._-]*(\d+)\b}i) {
+         if ($name =~ m{(?<![a-z0-9])(?:dvd|disc|disk|cd|vol|volume)[\s._-]*(\d+)(?!\d)}i) {   # '_' is a boundary too: GARWALL_DISC2.iso
              $tags->{'DISC'} = $1;
              return;
          }
@@ -272,6 +273,117 @@ sub _doAlbumArtistMapping {
     }
 }
 
+# Candidate NFO files, by priority:
+#   1. <same folder>/<same name as the iso>.nfo
+#   2. <same folder>/movie.nfo
+#   3. <parent folder>/movie.nfo   (for VIDEO_TS: the folder holding VIDEO_TS)
+sub _findNfo {
+    my ($class, $dirname, $basename) = @_;
+
+    my @candidates;
+    (my $base = $basename) =~ s/\.[^.]*$//;
+    push @candidates, "$dirname/$base.nfo" if $basename !~ /\.vob$/i;
+    push @candidates, "$dirname/movie.nfo";
+    push @candidates, dirname($dirname) . "/movie.nfo";
+
+    for my $nfo (@candidates) {
+        return $nfo if -f $nfo && -r _;
+    }
+    return;
+}
+
+sub _xmlUnescape {
+    my $s = shift;
+    $s =~ s/&lt;/</g;
+    $s =~ s/&gt;/>/g;
+    $s =~ s/&quot;/"/g;
+    $s =~ s/&apos;/'/g;
+    $s =~ s/&#(\d+);/chr($1)/ge;
+    $s =~ s/&#x([0-9a-fA-F]+);/chr(hex($1))/ge;
+    $s =~ s/&amp;/&/g;
+    return $s;
+}
+
+# Minimal Kodi <musicvideo> parser (no XML module in the LMS image).
+# Returns { tag => [values] } for the first level children, plus
+# uniqueid => { type => value }.
+sub _parseNfo {
+    my ($class, $file) = @_;
+
+    open(my $fh, '<:encoding(UTF-8)', $file) or do {
+        $log->warn("Can't read NFO $file: $!");
+        return;
+    };
+    my $xml = do { local $/; <$fh> };
+    close $fh;
+
+    return unless defined $xml && $xml =~ m{<(?:musicvideo|movie)\b[^>]*>(.*)</(?:musicvideo|movie)>}s;
+    my $body = $1;
+
+    my %nfo;
+    while ( $body =~ m{<([a-z]+)((?:\s[^>]*)?)>(.*?)</\1>}gs ) {
+        my ($name, $attrs, $value) = ($1, $2, $3);
+        $value =~ s/^\s+|\s+$//g;
+        $value = _xmlUnescape($value);
+        next unless length $value;
+        if ( $name eq 'uniqueid' ) {
+            my ($type) = $attrs =~ /type="([^"]*)"/;
+            $nfo{uniqueid}{ lc($type // '') } = $value;
+        } else {
+            push @{ $nfo{$name} }, $value;
+        }
+    }
+    return \%nfo;
+}
+
+# Mapping NFO -> Lyrion (only tags present in the NFO override the folder-name ones):
+#   <artist>                   -> ARTIST
+#   <album> (else <title>)     -> ALBUM
+#   <originalyear> (else <year>, else <premiered>) -> YEAR
+#   <genre> (repeatable)       -> GENRE
+#   <studio>                   -> LABEL
+#   <tag> (repeatable)         -> COMMENT (joined with ", ": DVD-Video, PAL, Europe, Cat# ...)
+#   <uniqueid type="discogs">  -> not mapped (ALBUM_EXTID is cleared: it would prevent merging with CD albums)
+#   <uniqueid type="musicbrainz"> -> MUSICBRAINZ_ALBUM_ID
+#   <director>                 -> CONDUCTOR (closest standard field)
+sub _doNfoMapping {
+    my ($class, $tags, $dirname, $basename) = @_;
+
+    my $file = $class->_findNfo($dirname, $basename) or return;
+    my $nfo  = $class->_parseNfo($file) or return;
+
+    $log->info("Reading tags from NFO $file");
+
+    my $first = sub { my $v = $nfo->{ $_[0] } or return; return $v->[0] };
+
+    my $artist = $first->('artist');
+    my $album  = $first->('album') // $first->('title');
+    # <originalyear> wins over <year>: same as the CD tracks (cue ORIGINALYEAR -> YEAR)
+    my $year   = $first->('originalyear') // $first->('year');
+    if ( !$year && ( my $p = $first->('premiered') ) ) {
+        ($year) = $p =~ /^(\d{4})/;
+    }
+
+    $tags->{ARTIST} = $artist if $artist;
+    $tags->{ALBUM}  = $album  if $album;
+    $tags->{YEAR}   = $year   if $year;
+    $tags->{GENRE}  = [ @{ $nfo->{genre} } ] if $nfo->{genre};
+    $tags->{LABEL}  = $first->('studio')   if $first->('studio');
+    $tags->{CONDUCTOR} = join(', ', @{ $nfo->{director} }) if $nfo->{director};
+    $tags->{COMMENT}   = join(', ', @{ $nfo->{tag} })      if $nfo->{tag};
+
+    my $ids = $nfo->{uniqueid} || {};
+
+    # <uniqueid type="musicbrainz"> is the MusicBrainz release (album) id.
+    $tags->{MUSICBRAINZ_ALBUM_ID} = $ids->{musicbrainz} if $ids->{musicbrainz};
+
+    # The NFO describes a release that may also exist as CD tracks (boxsets, cue sheets). With an
+    # external id (extid) set, Slim::Schema only matches albums with the same extid, so the DVD
+    # would never join the CD album. The Discogs id stays in the NFO; do not use it as extid
+    # (this also drops the [rNNN] extid taken from the folder name).
+    delete $tags->{ALBUM_EXTID};
+}
+
 sub _doDVDScan {
     my ($class, $tags, $dirname, $file) = @_;
 
@@ -285,7 +397,7 @@ sub _doDVDScan {
     }
     my @tag_names = qw(
          CONTENT_TYPE COVER DISC COMMENT ARTIST ALBUM YEAR
-         ALBUM_EXTID RELEASETYPE
+         ALBUM_EXTID RELEASETYPE GENRE LABEL CONDUCTOR MUSICBRAINZ_ALBUM_ID
     );
 
     my ($currtrack, $bitrate, $rate, $channels);
