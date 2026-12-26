@@ -336,16 +336,21 @@ sub _parseNfo {
     return \%nfo;
 }
 
-# Mapping NFO -> Lyrion (only tags present in the NFO override the folder-name ones):
-#   <artist>                   -> ARTIST
-#   <album> (else <title>)     -> ALBUM
-#   <originalyear> (else <year>, else <premiered>) -> YEAR
-#   <genre> (repeatable)       -> GENRE
-#   <studio>                   -> LABEL
-#   <tag> (repeatable)         -> COMMENT (joined with ", ": DVD-Video, PAL, Europe, Cat# ...)
-#   <uniqueid type="discogs">  -> not mapped (ALBUM_EXTID is cleared: it would prevent merging with CD albums)
-#   <uniqueid type="musicbrainz"> -> MUSICBRAINZ_ALBUM_ID
-#   <director>                 -> CONDUCTOR (closest standard field)
+# Mapping NFO -> Lyrion (only tags present in the NFO override the folder-name ones). The same
+# Lyrion fields as a cue sheet scan fills for the CD tracks of the release, so that both merge:
+#                                            cue sheet line
+#   <artist>                -> ARTIST,       PERFORMER
+#                              TRACKARTIST, ALBUMARTIST
+#   <album> (else <title>)  -> ALBUM         TITLE
+#   <originalyear> (else <year>, <premiered>) -> YEAR
+#   <genre> (repeatable)    -> GENRE         REM GENRE
+#   <comment> (else <tag>s) -> COMMENT       REM COMMENT
+#   <songwriter>            -> COMPOSER      SONGWRITER
+#   <disc>                  -> DISC          (else the number in the file name)
+#   <totaldiscs>            -> DISCC         REM TOTALDISCS
+#   <albumextid>            -> ALBUM_EXTID   REM ALBUM_EXTID ("discogs:<id>")
+#   <studio>                -> LABEL         REM LABEL
+# <uniqueid> and <director> are not mapped: a cue sheet scan has no counterpart.
 sub _doNfoMapping {
     my ($class, $tags, $dirname, $basename) = @_;
 
@@ -364,24 +369,33 @@ sub _doNfoMapping {
         ($year) = $p =~ /^(\d{4})/;
     }
 
-    $tags->{ARTIST} = $artist if $artist;
-    $tags->{ALBUM}  = $album  if $album;
-    $tags->{YEAR}   = $year   if $year;
-    $tags->{GENRE}  = [ @{ $nfo->{genre} } ] if $nfo->{genre};
-    $tags->{LABEL}  = $first->('studio')   if $first->('studio');
-    $tags->{CONDUCTOR} = join(', ', @{ $nfo->{director} }) if $nfo->{director};
-    $tags->{COMMENT}   = join(', ', @{ $nfo->{tag} })      if $nfo->{tag};
+    @$tags{qw(ARTIST TRACKARTIST ALBUMARTIST)} = ($artist) x 3 if $artist;
+    $tags->{ALBUM}    = $album if $album;
+    $tags->{YEAR}     = $year  if $year;
+    $tags->{GENRE}    = [ @{ $nfo->{genre} } ] if $nfo->{genre};
+    $tags->{LABEL}    = $first->('studio')     if $first->('studio');
+    $tags->{COMPOSER} = $first->('songwriter') if $first->('songwriter');
 
-    my $ids = $nfo->{uniqueid} || {};
+    my $comment = $first->('comment') // ( $nfo->{tag} && join(', ', @{ $nfo->{tag} }) );
+    $tags->{COMMENT} = $comment if $comment;
 
-    # <uniqueid type="musicbrainz"> is the MusicBrainz release (album) id.
-    $tags->{MUSICBRAINZ_ALBUM_ID} = $ids->{musicbrainz} if $ids->{musicbrainz};
+    for my $map ( [ disc => 'DISC' ], [ totaldiscs => 'DISCC' ] ) {
+        my $n = $first->( $map->[0] );
+        $tags->{ $map->[1] } = $n + 0 if defined $n && $n =~ /^\d+$/ && $n > 0;
+    }
 
-    # The NFO describes a release that may also exist as CD tracks (boxsets, cue sheets). With an
-    # external id (extid) set, Slim::Schema only matches albums with the same extid, so the DVD
-    # would never join the CD album. The Discogs id stays in the NFO; do not use it as extid
-    # (this also drops the [rNNN] extid taken from the folder name).
-    delete $tags->{ALBUM_EXTID};
+    # The cue sheets may count the CDs only (DVD = disc 3, REM TOTALDISCS 2). Such a count would
+    # split the DVD titles over two albums: leave it out.
+    delete $tags->{DISCC} if $tags->{DISCC} && $tags->{DISC} && $tags->{DISC} > $tags->{DISCC};
+
+    # Slim::Schema only groups tracks into an album whose extid is the same: take it from the NFO
+    # when the cue sheet of the release has one, and none otherwise (not the [rNNN] of the folder).
+    if ( my $extid = $first->('albumextid') ) {
+        $tags->{ALBUM_EXTID} = $extid;
+    }
+    else {
+        delete $tags->{ALBUM_EXTID};
+    }
 }
 
 sub _doDVDScan {
@@ -397,7 +411,7 @@ sub _doDVDScan {
     }
     my @tag_names = qw(
          CONTENT_TYPE COVER DISC COMMENT ARTIST ALBUM YEAR
-         ALBUM_EXTID RELEASETYPE GENRE LABEL CONDUCTOR MUSICBRAINZ_ALBUM_ID
+         ALBUM_EXTID RELEASETYPE GENRE LABEL COMPOSER TRACKARTIST ALBUMARTIST DISCC
     );
 
     my ($currtrack, $bitrate, $rate, $channels);

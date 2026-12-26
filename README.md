@@ -22,9 +22,16 @@ Copy this folder to the LMS `Plugins` directory as `PlayDVD` and restart LMS. A 
 - Supported folder naming patterns are listed in `Formats/DVD.pm` (`_doAlbumArtistMapping`).
 
 ## Version
-2.0.0
+27.0.1
 
 ## Changelog
+
+Versions are numbered by year since 27.0.1.
+
+### 27.0.1
+- NFO tags fill the same Lyrion fields as a cue sheet scan, so DVDs merge with the CD tracks of their release: `comment`, `songwriter` (composer), `disc`, `totaldiscs`, `albumextid`; artist also as track and album artist.
+- A disc count lower than the DVD's disc number is ignored (cue sheets counting the CDs only).
+- `director` and the MusicBrainz id are no longer mapped.
 
 ### 2.0.0
 - A Kodi NFO takes priority over the folder-name tags: `<iso name>.nfo`, then `movie.nfo` in the same folder, then `movie.nfo` in the parent folder. Mapped: artist, album, year (`originalyear`, else `year`, else `premiered`), genres, label (`studio`), comment (`tag`s), director, MusicBrainz album id. Without an NFO the folder-name parsing is unchanged.
