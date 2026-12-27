@@ -22,11 +22,14 @@ Copy this folder to the LMS `Plugins` directory as `PlayDVD` and restart LMS. A 
 - Supported folder naming patterns are listed in `Formats/DVD.pm` (`_doAlbumArtistMapping`).
 
 ## Version
-27.0.1
+27.0.2
 
 ## Changelog
 
 Versions are numbered by year since 27.0.1.
+
+### 27.0.2
+- Short description: "Add support for DVD-Video (VIDEO_TS, ISO, VOB) files".
 
 ### 27.0.1
 - NFO tags fill the same Lyrion fields as a cue sheet scan, so DVDs merge with the CD tracks of their release: `comment`, `songwriter` (composer), `disc`, `totaldiscs`, `albumextid`; artist also as track and album artist.

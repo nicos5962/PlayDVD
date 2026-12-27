@@ -4,7 +4,7 @@ PLUGIN_PLAYDVD
 	EN	Play DVD
 
 PLUGIN_PLAYDVD_DESC
-	EN	Play the audio titles of DVDs (VIDEO_TS folders, ISO images and VOB files) from the library, with one track per DVD title and a scanner of its own that finds new, changed and deleted discs
+	EN	Add support for DVD-Video (VIDEO_TS, ISO, VOB) files
 
 DVD
 	EN	DVD

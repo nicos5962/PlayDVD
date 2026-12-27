@@ -3,7 +3,7 @@
 <extension>
     <name>PLUGIN_PLAYDVD</name>
     <module>Plugins::PlayDVD::Plugin</module>
-    <version>27.0.1</version>
+    <version>27.0.2</version>
     <description>PLUGIN_PLAYDVD_DESC</description>
     <creator>nicos</creator>
     <defaultState>enabled</defaultState>
